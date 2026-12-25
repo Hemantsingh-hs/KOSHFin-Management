@@ -112,6 +112,11 @@ export const api = {
     sendTest: (phone, message) => request('/whatsapp/send-test', { method: 'POST', body: { phone, message } }),
   },
 
+  // AI Assistant
+  ai: {
+    chat: (message) => request('/ai/chat', { method: 'POST', body: { message } }),
+  },
+
   // Auth / Profile
   auth: {
     getMe: () => request('/auth/me'),

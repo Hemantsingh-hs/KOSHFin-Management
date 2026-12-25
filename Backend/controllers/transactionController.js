@@ -21,13 +21,21 @@ export const getTransactions = async (req, res, next) => {
 // @route   POST /api/transactions
 export const createTransaction = async (req, res, next) => {
   try {
+    const amount = Number(req.body.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Transaction amount must be a positive number.',
+      });
+    }
+
     const lastTx = await Transaction.findOne().sort({ id: -1 });
     const nextId = (lastTx?.id || 0) + 1;
 
     const newTx = await Transaction.create({
       ...req.body,
       id: req.body.id || nextId,
-      amount: Number(req.body.amount) || 0,
+      amount,
       status: req.body.status || 'Completed',
       date: req.body.date || new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
     });

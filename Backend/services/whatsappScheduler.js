@@ -23,6 +23,7 @@ const buildIdFilter = (id) => {
 export const processDueReminders = async () => {
   try {
     const now = new Date();
+    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
     // Query pending reminders where scheduledDateTime has arrived and not yet sent
     const dueReminders = await Reminder.find({
@@ -31,9 +32,9 @@ export const processDueReminders = async () => {
       status: { $in: ['Pending', 'Overdue'] },
       $or: [
         { scheduledDateTime: { $lte: now } },
-        // Fallback: If scheduledDate matches today and no specific future time was set
+        // Fallback: If scheduledDate matches today (local time) and no specific future time was set
         {
-          scheduledDate: { $lte: now.toISOString().slice(0, 10) },
+          scheduledDate: { $lte: localToday },
           scheduledDateTime: { $exists: false },
         },
       ],

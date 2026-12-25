@@ -1,4 +1,6 @@
 import Property from '../models/Property.js';
+import Room from '../models/Room.js';
+import Tenant from '../models/Tenant.js';
 import { buildIdFilter } from '../utils/filterHelper.js';
 
 // @desc    Get all properties
@@ -89,18 +91,41 @@ export const updateProperty = async (req, res, next) => {
   }
 };
 
-// @desc    Delete property
+// @desc    Delete property (blocks if rooms or tenants are still assigned)
 // @route   DELETE /api/properties/:id
 export const deleteProperty = async (req, res, next) => {
   try {
     const { id } = req.params;
     const filter = buildIdFilter(id);
 
-    const deleted = await Property.findOneAndDelete(filter);
-    if (!deleted) {
+    const existing = await Property.findOne(filter);
+    if (!existing) {
       return res.status(404).json({ success: false, message: 'Property not found' });
     }
 
+    const [roomCount, tenantCount] = await Promise.all([
+      Room.countDocuments({
+        $or: [
+          ...(existing.id !== undefined ? [{ propertyId: existing.id }] : []),
+          ...(existing.name ? [{ propertyName: existing.name }] : []),
+        ],
+      }),
+      Tenant.countDocuments({
+        $or: [
+          ...(existing.id !== undefined ? [{ propertyId: existing.id }] : []),
+          ...(existing.name ? [{ property: existing.name }] : []),
+        ],
+      }),
+    ]);
+
+    if (roomCount > 0 || tenantCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot delete "${existing.name}" while ${roomCount} room(s) and ${tenantCount} tenant(s) are still linked. Remove or reassign them first.`,
+      });
+    }
+
+    const deleted = await Property.findOneAndDelete({ _id: existing._id });
     res.json({ success: true, message: 'Property deleted successfully', data: deleted });
   } catch (error) {
     next(error);

@@ -22,6 +22,50 @@ export const buildIdFilter = (id) => {
   return { id: Number(id) };
 };
 
+// Helper to build local YYYY-MM-DD date string (avoids UTC drift)
+const formatLocalDate = (date = new Date()) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+// Helper to sync updated phone number to the linked Tenant record
+const syncPhoneToTenant = async ({ tenantId, tenantName, room, property, phone }) => {
+  if (phone === undefined || phone === null || !String(phone).trim()) return null;
+  const trimmedPhone = String(phone).trim();
+
+  let tenantFilter = null;
+  if (tenantId !== undefined && tenantId !== null && tenantId !== '') {
+    tenantFilter = { id: Number(tenantId) };
+  } else if (tenantName) {
+    tenantFilter = {
+      name: tenantName,
+      ...(room ? { room: String(room) } : {}),
+      ...(property ? { property } : {}),
+    };
+  }
+
+  if (!tenantFilter) return null;
+
+  let updatedTenant = await Tenant.findOneAndUpdate(
+    tenantFilter,
+    { phone: trimmedPhone },
+    { new: true }
+  );
+
+  // Fallback by name if tenantId didn't match an existing record
+  if (!updatedTenant && tenantId && tenantName) {
+    updatedTenant = await Tenant.findOneAndUpdate(
+      { name: tenantName },
+      { phone: trimmedPhone },
+      { new: true }
+    );
+  }
+
+  return updatedTenant;
+};
+
 // Helper to calculate Date object from scheduledDate and scheduledTime
 const computeScheduledDateTime = (dateStr, timeStr) => {
   if (!dateStr) return null;
@@ -78,14 +122,31 @@ export const createReminder = async (req, res, next) => {
       );
     }
 
+    const trimmedPhone = req.body.phone !== undefined ? String(req.body.phone).trim() : '';
+
     const reminder = await Reminder.create({
       ...req.body,
       id: req.body.id || nextId,
+      ...(req.body.phone !== undefined && { phone: trimmedPhone }),
+      ...(req.body.amount !== undefined && { amount: Number(req.body.amount) }),
+      scheduledDate: req.body.scheduledDate || formatLocalDate(),
       scheduledDateTime,
-      whatsappStatus: req.body.whatsappStatus || (scheduledDateTime ? 'Scheduled' : 'Pending'),
+      whatsappStatus:
+        req.body.whatsappStatus ||
+        (req.body.autoSend === false ? 'Pending' : scheduledDateTime ? 'Scheduled' : 'Pending'),
     });
 
-    res.status(201).json({ success: true, data: reminder });
+    const updatedTenant = trimmedPhone
+      ? await syncPhoneToTenant({
+          tenantId: reminder.tenantId,
+          tenantName: reminder.tenantName,
+          room: reminder.room,
+          property: reminder.property,
+          phone: trimmedPhone,
+        })
+      : null;
+
+    res.status(201).json({ success: true, data: reminder, tenant: updatedTenant });
   } catch (error) {
     next(error);
   }
@@ -98,19 +159,36 @@ export const updateReminderSchedule = async (req, res, next) => {
     const { id } = req.params;
     const filter = buildIdFilter(id);
 
-    const { scheduledDate, scheduledTime, autoSend, phone, customMessage } = req.body;
+    const {
+      scheduledDate,
+      scheduledTime,
+      autoSend,
+      phone,
+      amount,
+      dueDate,
+      upiId,
+      customMessage,
+    } = req.body;
 
+    const trimmedPhone = phone !== undefined ? String(phone).trim() : undefined;
     const scheduledDateTime = computeScheduledDateTime(scheduledDate, scheduledTime);
+    const parsedAmount =
+      amount !== undefined && amount !== '' && !isNaN(Number(amount))
+        ? Number(amount)
+        : undefined;
 
     const updateFields = {
       ...(scheduledDate !== undefined && { scheduledDate }),
       ...(scheduledTime !== undefined && { scheduledTime }),
       ...(scheduledDateTime && { scheduledDateTime }),
       ...(autoSend !== undefined && { autoSend }),
-      ...(phone !== undefined && { phone }),
+      ...(trimmedPhone !== undefined && { phone: trimmedPhone }),
+      ...(parsedAmount !== undefined && { amount: parsedAmount }),
+      ...(dueDate !== undefined && { dueDate }),
+      ...(upiId !== undefined && { upiId }),
       ...(customMessage !== undefined && { customMessage }),
       whatsappSent: false, // Reset sent flag when re-scheduled
-      whatsappStatus: 'Scheduled',
+      whatsappStatus: autoSend === false ? 'Pending' : 'Scheduled',
     };
 
     const updated = await Reminder.findOneAndUpdate(filter, updateFields, {
@@ -121,10 +199,25 @@ export const updateReminderSchedule = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Reminder not found' });
     }
 
+    // Sync updated phone number back to the Tenant record in MongoDB
+    const updatedTenant =
+      trimmedPhone !== undefined && trimmedPhone !== ''
+        ? await syncPhoneToTenant({
+            tenantId: updated.tenantId,
+            tenantName: updated.tenantName,
+            room: updated.room,
+            property: updated.property,
+            phone: trimmedPhone,
+          })
+        : null;
+
     res.json({
       success: true,
-      message: 'Reminder schedule updated successfully',
+      message: updatedTenant
+        ? 'Reminder schedule and tenant phone number updated successfully'
+        : 'Reminder schedule updated successfully',
       data: updated,
+      tenant: updatedTenant,
     });
   } catch (error) {
     next(error);
@@ -177,21 +270,35 @@ export const markRentPaid = async (req, res, next) => {
     const paymentDate = req.body.date || 'Today';
     const paymentNotes = req.body.notes;
 
-    const reminder = await Reminder.findOneAndUpdate(
-      filter,
-      {
-        status: 'Paid',
-        dueDate: 'Paid Today',
-        ...(paymentAmount !== null && { amount: paymentAmount }),
-      },
-      { new: true }
-    );
-
-    if (!reminder) {
+    const existingReminder = await Reminder.findOne(filter);
+    if (!existingReminder) {
       return res.status(404).json({ success: false, message: 'Reminder not found' });
     }
 
-    const finalAmount = paymentAmount !== null ? paymentAmount : reminder.amount;
+    if (existingReminder.status === 'Paid') {
+      return res.status(409).json({
+        success: false,
+        message: 'This rent reminder has already been marked as paid.',
+      });
+    }
+
+    const finalAmount = paymentAmount !== null ? paymentAmount : Number(existingReminder.amount);
+    if (!Number.isFinite(finalAmount) || finalAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment amount must be greater than zero.',
+      });
+    }
+
+    const reminder = await Reminder.findOneAndUpdate(
+      { _id: existingReminder._id },
+      {
+        status: 'Paid',
+        dueDate: 'Paid Today',
+        amount: finalAmount,
+      },
+      { new: true }
+    );
 
     // Automatically create a matching Income Transaction
     const lastTx = await Transaction.findOne().sort({ id: -1 });
@@ -209,15 +316,18 @@ export const markRentPaid = async (req, res, next) => {
       notes: paymentNotes || `${reminder.property || 'PG'} · Room ${reminder.room || 'General'}`,
     });
 
-    // Update Tenant payment status to 'Paid'
-    if (reminder.tenantId || reminder.tenantName) {
+    // Update Tenant payment status to 'Paid' (prefer exact tenantId match)
+    let updatedTenant = null;
+    if (reminder.tenantId !== undefined && reminder.tenantId !== null) {
+      updatedTenant = await Tenant.findOneAndUpdate(
+        { id: reminder.tenantId },
+        { status: 'Paid' },
+        { new: true }
+      );
+    }
+    if (!updatedTenant && reminder.tenantName) {
       await Tenant.findOneAndUpdate(
-        {
-          $or: [
-            ...(reminder.tenantId ? [{ id: reminder.tenantId }] : []),
-            ...(reminder.tenantName ? [{ name: reminder.tenantName }] : []),
-          ],
-        },
+        { name: reminder.tenantName },
         { status: 'Paid' }
       );
     }

@@ -23,11 +23,50 @@ import {
   CreditCard,
   Banknote,
   ShieldCheck,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export default function Rooms() {
-  const { rooms, properties, tenants, transactions, addTenant, addRoom, setIsAddModalOpen, setAddModalType } = useApp();
+  const { rooms, properties, tenants, transactions, reminders, addTenant, addRoom, updateRoom, deleteRoom, setIsAddModalOpen, setAddModalType } = useApp();
+
+  const getTenantPaymentSummary = (tenant, roomTxs) => {
+    const tName = (tenant?.name || '').trim().toLowerCase();
+    const pastTxs = (roomTxs || []).filter(
+      (tx) => tx.type === 'income' && tName && (tx.title || '').toLowerCase().includes(tName)
+    );
+    const totalPaid = pastTxs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    const latestTx = pastTxs[0];
+    const unpaidRem = (reminders || []).find(
+      (r) =>
+        r.status !== 'Paid' &&
+        ((r.tenantId !== undefined && r.tenantId === tenant.id) ||
+          (r.tenantName || '').trim().toLowerCase() === tName)
+    );
+    let nextLabel = unpaidRem?.dueDate
+      ? unpaidRem.dueDate.replace(/^due\s+(on\s+)?/i, '')
+      : 'Due Now';
+    if (!unpaidRem && tenant.status === 'Paid') {
+      const baseStr = latestTx?.date || tenant.moveInDate;
+      const baseDate = baseStr && baseStr !== 'Today' ? new Date(baseStr) : new Date();
+      if (!isNaN(baseDate.getTime())) {
+        const nextDate = new Date(baseDate);
+        nextDate.setMonth(nextDate.getMonth() + 1);
+        nextLabel = nextDate.toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+      }
+    }
+    return {
+      pastCount: pastTxs.length,
+      totalPaid,
+      lastDate: latestTx?.date || 'None yet',
+      nextLabel,
+    };
+  };
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProperty, setSelectedProperty] = useState('All');
@@ -88,6 +127,7 @@ export default function Rooms() {
   // In-Room Tenant Assignment Modal State
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [targetRoom, setTargetRoom] = useState(null);
+  const [assignError, setAssignError] = useState('');
   const [tenantForm, setTenantForm] = useState({
     name: '',
     phone: '',
@@ -99,24 +139,171 @@ export default function Rooms() {
     deposit: '',
   });
 
+  // Edit Room Modal State
+  const [editingRoom, setEditingRoom] = useState(null);
+  const [editRoomForm, setEditRoomForm] = useState({
+    id: '',
+    propertyId: '',
+    floor: '1st Floor',
+    type: 'Double Sharing',
+    capacity: '2',
+    rent: '',
+    ac: false,
+    attachedBath: true,
+  });
+  const [editRoomError, setEditRoomError] = useState('');
+  const [isSavingRoom, setIsSavingRoom] = useState(false);
+
+  // Delete Room Confirmation Modal State
+  const [deletingRoom, setDeletingRoom] = useState(null);
+  const [deleteRoomError, setDeleteRoomError] = useState('');
+  const [isDeletingRoom, setIsDeletingRoom] = useState(false);
+
+  const deriveCapacity = (type = '') => {
+    const normalized = String(type).toLowerCase();
+    if (normalized.includes('single') || normalized.includes('studio')) return 1;
+    if (normalized.includes('triple')) return 3;
+    if (normalized.includes('quad') || normalized.includes('four')) return 4;
+    return 2;
+  };
+
+  const handleOpenEditRoom = (room) => {
+    setEditingRoom(room);
+    setEditRoomError('');
+    setEditRoomForm({
+      id: String(room.id ?? ''),
+      propertyId: String(room.propertyId ?? properties[0]?.id ?? ''),
+      floor: room.floor || '1st Floor',
+      type: room.type || 'Double Sharing',
+      capacity: String(room.capacity || deriveCapacity(room.type)),
+      rent: String(room.rent ?? ''),
+      ac: Boolean(room.ac),
+      attachedBath: room.attachedBath !== undefined ? Boolean(room.attachedBath) : true,
+    });
+  };
+
+  const handleSaveEditRoom = async (e) => {
+    e.preventDefault();
+    if (!editingRoom) return;
+
+    const newRoomId = Number(String(editRoomForm.id).trim());
+    if (!Number.isInteger(newRoomId) || newRoomId <= 0) {
+      setEditRoomError('Please enter a valid positive room number.');
+      return;
+    }
+
+    const dup = rooms.find(
+      (r) =>
+        Number(r.id) === newRoomId &&
+        (r._id || r.id) !== (editingRoom._id || editingRoom.id)
+    );
+    if (dup) {
+      setEditRoomError(
+        `Room number ${newRoomId} already exists${dup.propertyName ? ` in ${dup.propertyName}` : ''}. Please use a unique number.`
+      );
+      return;
+    }
+
+    const newCap = Math.floor(Number(editRoomForm.capacity));
+    const currentOcc = editingRoom.occupants ? editingRoom.occupants.length : 0;
+    if (!Number.isInteger(newCap) || newCap <= 0) {
+      setEditRoomError('Bed capacity must be a valid positive number.');
+      return;
+    }
+    if (newCap < currentOcc) {
+      setEditRoomError(
+        `Cannot reduce capacity to ${newCap}; Room ${editingRoom.id} currently has ${currentOcc} assigned tenant(s).`
+      );
+      return;
+    }
+
+    const selectedProp = properties.find((p) => String(p.id) === String(editRoomForm.propertyId));
+
+    setEditRoomError('');
+    setIsSavingRoom(true);
+    try {
+      const updated = await updateRoom(editingRoom._id || editingRoom.id, {
+        id: newRoomId,
+        propertyId: Number(editRoomForm.propertyId) || editingRoom.propertyId || 1,
+        propertyName: selectedProp?.name || editingRoom.propertyName || '',
+        floor: editRoomForm.floor.trim() || '1st Floor',
+        type: editRoomForm.type,
+        capacity: newCap,
+        rent: Number(editRoomForm.rent) || 7500,
+        ac: editRoomForm.ac,
+        attachedBath: editRoomForm.attachedBath,
+      });
+
+      if (
+        selectedRoomDetail &&
+        (selectedRoomDetail._id || selectedRoomDetail.id) === (editingRoom._id || editingRoom.id)
+      ) {
+        setSelectedRoomDetail(updated);
+      }
+
+      showToast(
+        newRoomId !== Number(editingRoom.id)
+          ? `Room ${editingRoom.id} updated to Room ${newRoomId}!`
+          : `Room ${newRoomId} updated successfully!`
+      );
+      setEditingRoom(null);
+    } catch (err) {
+      setEditRoomError(err.message || 'Failed to update room.');
+    } finally {
+      setIsSavingRoom(false);
+    }
+  };
+
+  const handleOpenDeleteRoom = (room) => {
+    setDeletingRoom(room);
+    setDeleteRoomError('');
+  };
+
+  const handleConfirmDeleteRoom = async () => {
+    if (!deletingRoom) return;
+    setDeleteRoomError('');
+    setIsDeletingRoom(true);
+    try {
+      await deleteRoom(deletingRoom._id || deletingRoom.id);
+      if (
+        selectedRoomDetail &&
+        (selectedRoomDetail._id || selectedRoomDetail.id) === (deletingRoom._id || deletingRoom.id)
+      ) {
+        setSelectedRoomDetail(null);
+      }
+      showToast(`Room ${deletingRoom.id} deleted successfully.`);
+      setDeletingRoom(null);
+    } catch (err) {
+      setDeleteRoomError(err.message || 'Failed to delete room.');
+    } finally {
+      setIsDeletingRoom(false);
+    }
+  };
+
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Open modal pre-targeted to a specific room
+  // Open modal pre-targeted to a specific (or first available) room
   const handleOpenAssignModal = (room = null) => {
-    const chosenRoom = room || rooms[0] || null;
+    const firstAvailable = rooms.find(
+      (r) => (r.occupants ? r.occupants.length : 0) < (Number(r.capacity) || 2)
+    );
+    const chosenRoom = room || firstAvailable || rooms[0] || null;
     setTargetRoom(chosenRoom);
+    setAssignError('');
 
     const rentVal = chosenRoom?.rent || 7500;
+    const now = new Date();
+    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     setTenantForm({
       name: '',
       phone: '',
       email: '',
       property: chosenRoom?.propertyName || properties[0]?.name || '',
       room: chosenRoom?.id ? String(chosenRoom.id) : '',
-      moveInDate: new Date().toISOString().slice(0, 10),
+      moveInDate: localToday,
       monthlyRent: String(rentVal),
       deposit: String(rentVal * 2),
     });
@@ -128,10 +315,23 @@ export default function Rooms() {
   const handleAssignTenantSubmit = async (e) => {
     e.preventDefault();
     if (!tenantForm.name || !tenantForm.phone || !tenantForm.room) {
-      alert('Please provide tenant name, phone, and room number.');
+      setAssignError('Please provide tenant name, phone, and room number.');
       return;
     }
 
+    const selectedRoom = rooms.find((r) => String(r.id) === String(tenantForm.room));
+    if (selectedRoom) {
+      const cap = Number(selectedRoom.capacity) || 2;
+      const occCount = selectedRoom.occupants ? selectedRoom.occupants.length : 0;
+      if (occCount >= cap) {
+        setAssignError(
+          `Room ${selectedRoom.id} is already full (${occCount}/${cap} beds occupied). Please select an available room.`
+        );
+        return;
+      }
+    }
+
+    setAssignError('');
     try {
       await addTenant({
         name: tenantForm.name.trim(),
@@ -142,7 +342,7 @@ export default function Rooms() {
         monthlyRent: Number(tenantForm.monthlyRent) || 7500,
         deposit: Number(tenantForm.deposit) || 15000,
         moveInDate: tenantForm.moveInDate,
-        status: 'Paid',
+        status: 'Pending',
         depositStatus: 'Paid',
       });
 
@@ -150,7 +350,7 @@ export default function Rooms() {
       setIsAssignModalOpen(false);
     } catch (err) {
       console.error('Failed to assign tenant:', err);
-      showToast('Error assigning tenant to room.');
+      setAssignError(err.message || 'Error assigning tenant to room.');
     }
   };
 
@@ -324,7 +524,7 @@ export default function Rooms() {
 
           return (
             <div
-              key={room.id}
+              key={room._id || room.id}
               onClick={() => {
                 setSelectedRoomDetail(room);
                 setDetailTab('tenants');
@@ -348,7 +548,7 @@ export default function Rooms() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${statusBadge}`}>
                       {statusLabel}
                     </span>
@@ -360,9 +560,31 @@ export default function Rooms() {
                         setDetailTab('tenants');
                       }}
                       title="View Room & Tenant Details"
-                      className="p-1 rounded text-slate-400 group-hover:text-[#0052CC] hover:bg-blue-50 transition"
+                      className="p-1 rounded text-slate-400 hover:text-[#0052CC] hover:bg-blue-50 transition cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenEditRoom(room);
+                      }}
+                      title="Edit Room Number & Details"
+                      className="p-1 rounded text-slate-400 hover:text-[#5243C2] hover:bg-indigo-50 transition cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenDeleteRoom(room);
+                      }}
+                      title="Delete Room"
+                      className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
@@ -531,6 +753,12 @@ export default function Rooms() {
 
             {/* Modal Form */}
             <form onSubmit={handleAssignTenantSubmit} className="p-5 space-y-3.5 text-xs">
+              {assignError && (
+                <div className="px-3 py-2 rounded-md bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-xs">
+                  {assignError}
+                </div>
+              )}
+
               {/* Room & Property Allocation Row */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -541,6 +769,7 @@ export default function Rooms() {
                     value={tenantForm.room}
                     onChange={(e) => {
                       const selected = rooms.find((r) => String(r.id) === e.target.value);
+                      setAssignError('');
                       setTenantForm({
                         ...tenantForm,
                         room: e.target.value,
@@ -551,11 +780,16 @@ export default function Rooms() {
                     required
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-800 text-xs focus:outline-none focus:border-[#0052CC]"
                   >
-                    {rooms.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        Room {r.id} ({r.propertyName})
-                      </option>
-                    ))}
+                    {rooms.map((r) => {
+                      const cap = Number(r.capacity) || 2;
+                      const occ = r.occupants ? r.occupants.length : 0;
+                      const isOptFull = occ >= cap;
+                      return (
+                        <option key={r._id || r.id} value={r.id} disabled={isOptFull}>
+                          Room {r.id} ({r.propertyName}){isOptFull ? ` — Full (${occ}/${cap})` : ` — ${cap - occ} free`}
+                        </option>
+                      );
+                    })}
                     {rooms.length === 0 && <option value="101">Room 101 (Default)</option>}
                   </select>
                 </div>
@@ -838,7 +1072,9 @@ export default function Rooms() {
                   {detailTab === 'tenants' ? (
                     <div className="space-y-3">
                       {roomTenants.length > 0 ? (
-                        roomTenants.map((t, idx) => (
+                        roomTenants.map((t, idx) => {
+                          const paySummary = getTenantPaymentSummary(t, roomTxs);
+                          return (
                           <div
                             key={t.id || t._id || idx}
                             className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-slate-50 transition space-y-2.5"
@@ -926,9 +1162,22 @@ export default function Rooms() {
                                   {t.depositStatus || 'Paid'}
                                 </span>
                               </div>
+
+                              {/* Past Payment Summary */}
+                              <div className="flex items-center justify-between p-2 rounded-lg bg-emerald-50/60 border border-emerald-200/70 text-emerald-900">
+                                <span>Paid: <strong>₹{paySummary.totalPaid.toLocaleString('en-IN')}</strong> ({paySummary.pastCount})</span>
+                                <span className="text-[10px] font-medium text-emerald-700">Last: {paySummary.lastDate}</span>
+                              </div>
+
+                              {/* Next Payment Date */}
+                              <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50/60 border border-amber-200/70 text-amber-900">
+                                <span>Next Payment:</span>
+                                <strong className="text-[11px]">{paySummary.nextLabel}</strong>
+                              </div>
                             </div>
                           </div>
-                        ))
+                          );
+                        })
                       ) : (
                         <div className="p-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-300">
                           <Users className="w-8 h-8 text-slate-300 mx-auto mb-2" />
@@ -1032,10 +1281,25 @@ export default function Rooms() {
                 </div>
 
                 {/* Modal Footer */}
-                <div className="p-3 sm:p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-between shrink-0">
-                  <span className="text-[11px] text-slate-500">
-                    Room {selectedRoomDetail.id} · {selectedRoomDetail.propertyName}
-                  </span>
+                <div className="p-3 sm:p-4 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditRoom(selectedRoomDetail)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-[#5243C2] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition cursor-pointer flex items-center gap-1"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Edit Room</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDeleteRoom(selectedRoomDetail)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition cursor-pointer flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
                   <div className="flex items-center gap-2">
                     {!isFull && (
                       <button
@@ -1062,6 +1326,241 @@ export default function Rooms() {
             </div>
           );
         })()
+      )}
+
+      {/* Edit Room Modal */}
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-indigo-100 text-[#5243C2] flex items-center justify-center">
+                  <Pencil className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Edit Room {editingRoom.id}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Renaming room number also updates linked tenants &amp; reminders.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setEditingRoom(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditRoom} className="p-5 space-y-3.5 text-xs">
+              {editRoomError && (
+                <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {editRoomError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
+                    Room Number *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={editRoomForm.id}
+                    onChange={(e) => {
+                      setEditRoomForm({ ...editRoomForm, id: e.target.value });
+                      if (editRoomError) setEditRoomError('');
+                    }}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#5243C2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
+                    Property
+                  </label>
+                  <select
+                    value={editRoomForm.propertyId}
+                    onChange={(e) => setEditRoomForm({ ...editRoomForm, propertyId: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-800 focus:outline-none focus:border-[#5243C2]"
+                  >
+                    {properties.map((p) => (
+                      <option key={p._id || p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
+                    Floor
+                  </label>
+                  <input
+                    type="text"
+                    value={editRoomForm.floor}
+                    onChange={(e) => setEditRoomForm({ ...editRoomForm, floor: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#5243C2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
+                    Sharing Type
+                  </label>
+                  <select
+                    value={editRoomForm.type}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setEditRoomForm({
+                        ...editRoomForm,
+                        type: nextType,
+                        capacity: String(deriveCapacity(nextType)),
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-800 focus:outline-none focus:border-[#5243C2]"
+                  >
+                    <option value="Single Room">Single Room</option>
+                    <option value="Single Sharing">Single Sharing</option>
+                    <option value="Double Sharing">Double Sharing</option>
+                    <option value="Triple Sharing">Triple Sharing</option>
+                    <option value="Studio 1BHK">Studio 1BHK</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
+                    Bed Capacity *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={editRoomForm.capacity}
+                    onChange={(e) => setEditRoomForm({ ...editRoomForm, capacity: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#5243C2]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase mb-1">
+                    Monthly Rent / Bed (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={editRoomForm.rent}
+                    onChange={(e) => setEditRoomForm({ ...editRoomForm, rent: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#5243C2]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 pt-1">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editRoomForm.ac}
+                    onChange={(e) => setEditRoomForm({ ...editRoomForm, ac: e.target.checked })}
+                    className="rounded"
+                  />
+                  <span>AC Room</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editRoomForm.attachedBath}
+                    onChange={(e) => setEditRoomForm({ ...editRoomForm, attachedBath: e.target.checked })}
+                    className="rounded"
+                  />
+                  <span>Attached Bath</span>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingRoom(null)}
+                  className="px-3 py-1.5 border border-slate-300 rounded-md text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingRoom}
+                  className="px-4 py-1.5 bg-[#5243C2] hover:bg-[#4335A7] disabled:opacity-50 text-white font-semibold rounded-md shadow-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isSavingRoom ? 'Saving...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Room Confirmation Modal */}
+      {deletingRoom && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="w-11 h-11 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Delete Room {deletingRoom.id}?
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Are you sure you want to permanently delete{' '}
+                <span className="font-bold text-slate-800">
+                  Room {deletingRoom.id} ({deletingRoom.propertyName || 'Default Property'})
+                </span>
+                ?
+              </p>
+              {deletingRoom.occupants && deletingRoom.occupants.length > 0 && (
+                <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                  This room currently has {deletingRoom.occupants.length} occupant(s). Move or remove them before deleting.
+                </p>
+              )}
+              {deleteRoomError && (
+                <div className="mt-2.5 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {deleteRoomError}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeletingRoom(null);
+                  setDeleteRoomError('');
+                }}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingRoom}
+                onClick={handleConfirmDeleteRoom}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg shadow-xs transition cursor-pointer"
+              >
+                {isDeletingRoom ? 'Deleting...' : 'Delete Room'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

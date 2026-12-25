@@ -163,12 +163,10 @@ export function AppProvider({ children }) {
         refreshSummary();
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to create transaction');
     } catch (err) {
       console.error('Failed to create transaction in DB:', err.message);
-      // Optimistic fallback
-      const fallback = { ...newTx, id: Date.now(), date: newTx.date || 'Today', status: 'Completed' };
-      setTransactions((prev) => [fallback, ...prev]);
-      return fallback;
+      throw err;
     }
   };
 
@@ -176,11 +174,11 @@ export function AppProvider({ children }) {
   const deleteTransaction = async (id) => {
     try {
       await api.transactions.delete(id);
-    } catch (err) {
-      console.error('Failed to delete transaction in DB:', err.message);
-    } finally {
       setTransactions((prev) => prev.filter((item) => item.id !== id && item._id !== id));
       refreshSummary();
+    } catch (err) {
+      console.error('Failed to delete transaction in DB:', err.message);
+      throw err;
     }
   };
 
@@ -193,11 +191,10 @@ export function AppProvider({ children }) {
         refreshSummary();
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to create property');
     } catch (err) {
       console.error('Failed to create property in DB:', err.message);
-      const fallback = { ...newProp, id: Date.now() };
-      setProperties((prev) => [fallback, ...prev]);
-      return fallback;
+      throw err;
     }
   };
 
@@ -212,8 +209,10 @@ export function AppProvider({ children }) {
         refreshSummary();
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to update property');
     } catch (err) {
       console.error('Failed to update property in DB:', err.message);
+      throw err;
     }
   };
 
@@ -221,11 +220,11 @@ export function AppProvider({ children }) {
   const deleteProperty = async (id) => {
     try {
       await api.properties.delete(id);
-    } catch (err) {
-      console.error('Failed to delete property in DB:', err.message);
-    } finally {
       setProperties((prev) => prev.filter((item) => item.id !== id && item._id !== id));
       refreshSummary();
+    } catch (err) {
+      console.error('Failed to delete property in DB:', err.message);
+      throw err;
     }
   };
 
@@ -238,11 +237,36 @@ export function AppProvider({ children }) {
         refreshSummary();
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to create room');
     } catch (err) {
       console.error('Failed to create room in DB:', err.message);
-      const fallback = { ...newRoom, id: Number(newRoom.id || Date.now() % 1000) };
-      setRooms((prev) => [...prev, fallback]);
-      return fallback;
+      throw err;
+    }
+  };
+
+  // Update Room -> Updates in MongoDB (and syncs tenants/reminders if room number changed)
+  const updateRoom = async (id, updatedFields) => {
+    try {
+      const res = await api.rooms.update(id, updatedFields);
+      if (res?.success && res.data) {
+        setRooms((prev) =>
+          prev
+            .map((r) => (r.id === id || r._id === id ? res.data : r))
+            .sort((a, b) => Number(a.id) - Number(b.id))
+        );
+        const [updatedTenants, updatedReminders] = await Promise.all([
+          api.tenants.getAll(),
+          api.reminders.getAll(),
+        ]);
+        if (updatedTenants?.success) setTenants(updatedTenants.data);
+        if (updatedReminders?.success) setReminders(updatedReminders.data);
+        refreshSummary();
+        return res.data;
+      }
+      throw new Error(res?.message || 'Failed to update room');
+    } catch (err) {
+      console.error('Failed to update room in DB:', err.message);
+      throw err;
     }
   };
 
@@ -250,11 +274,11 @@ export function AppProvider({ children }) {
   const deleteRoom = async (id) => {
     try {
       await api.rooms.delete(id);
-    } catch (err) {
-      console.error('Failed to delete room in DB:', err.message);
-    } finally {
       setRooms((prev) => prev.filter((item) => item.id !== id && item._id !== id));
       refreshSummary();
+    } catch (err) {
+      console.error('Failed to delete room in DB:', err.message);
+      throw err;
     }
   };
 
@@ -270,11 +294,10 @@ export function AppProvider({ children }) {
         refreshSummary();
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to create tenant');
     } catch (err) {
       console.error('Failed to create tenant in DB:', err.message);
-      const fallback = { ...newTenant, id: Date.now() };
-      setTenants((prev) => [fallback, ...prev]);
-      return fallback;
+      throw err;
     }
   };
 
@@ -286,12 +309,19 @@ export function AppProvider({ children }) {
         setTenants((prev) =>
           prev.map((t) => (t.id === id || t._id === id ? res.data : t))
         );
-        const updatedRooms = await api.rooms.getAll();
+        const [updatedRooms, updatedReminders] = await Promise.all([
+          api.rooms.getAll(),
+          api.reminders.getAll(),
+        ]);
         if (updatedRooms?.success) setRooms(updatedRooms.data);
+        if (updatedReminders?.success) setReminders(updatedReminders.data);
+        refreshSummary();
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to update tenant');
     } catch (err) {
       console.error('Failed to update tenant in DB:', err.message);
+      throw err;
     }
   };
 
@@ -299,13 +329,13 @@ export function AppProvider({ children }) {
   const deleteTenant = async (id) => {
     try {
       await api.tenants.delete(id);
-    } catch (err) {
-      console.error('Failed to delete tenant in DB:', err.message);
-    } finally {
       setTenants((prev) => prev.filter((item) => item.id !== id && item._id !== id));
       const updatedRooms = await api.rooms.getAll();
       if (updatedRooms?.success) setRooms(updatedRooms.data);
       refreshSummary();
+    } catch (err) {
+      console.error('Failed to delete tenant in DB:', err.message);
+      throw err;
     }
   };
 
@@ -315,49 +345,55 @@ export function AppProvider({ children }) {
       const res = await api.reminders.create(newReminder);
       if (res?.success && res.data) {
         setReminders((prev) => [res.data, ...prev]);
+        if (res.tenant) {
+          setTenants((prev) =>
+            prev.map((t) =>
+              t.id === res.tenant.id || t._id === res.tenant._id ? res.tenant : t
+            )
+          );
+        }
         return res.data;
       }
+      throw new Error(res?.message || 'Failed to create reminder');
     } catch (err) {
       console.error('Failed to create reminder in DB:', err.message);
-      const fallback = { ...newReminder, id: Date.now(), status: 'Pending', autoSend: true };
-      setReminders((prev) => [fallback, ...prev]);
-      return fallback;
+      throw err;
     }
   };
 
-  // Schedule Reminder with Date & Time -> Updates MongoDB
-  const scheduleReminder = async (reminderId, { scheduledDate, scheduledTime, autoSend, phone }) => {
+  // Schedule Reminder with Date & Time -> Updates MongoDB (and syncs phone to Tenant)
+  const scheduleReminder = async (
+    reminderId,
+    { scheduledDate, scheduledTime, autoSend, phone, amount, dueDate, upiId }
+  ) => {
     try {
       const res = await api.reminders.updateSchedule(reminderId, {
         scheduledDate,
         scheduledTime,
         autoSend,
         phone,
+        ...(amount !== undefined && { amount }),
+        ...(dueDate !== undefined && { dueDate }),
+        ...(upiId !== undefined && { upiId }),
       });
 
       if (res?.success && res.data) {
         setReminders((prev) =>
           prev.map((r) => (r.id === reminderId || r._id === reminderId ? { ...r, ...res.data } : r))
         );
-        return res.data;
+        if (res.tenant) {
+          setTenants((prev) =>
+            prev.map((t) =>
+              t.id === res.tenant.id || t._id === res.tenant._id ? res.tenant : t
+            )
+          );
+        }
+        return res;
       }
+      throw new Error(res?.message || 'Failed to update reminder schedule');
     } catch (err) {
       console.error('Failed to update reminder schedule in DB:', err.message);
-      setReminders((prev) =>
-        prev.map((r) =>
-          r.id === reminderId || r._id === reminderId
-            ? {
-                ...r,
-                ...(scheduledDate && { scheduledDate }),
-                ...(scheduledTime && { scheduledTime }),
-                ...(phone && { phone }),
-                autoSend: autoSend !== undefined ? autoSend : r.autoSend,
-                whatsappSent: false,
-                whatsappStatus: 'Scheduled',
-              }
-            : r
-        )
-      );
+      throw err;
     }
   };
 
@@ -557,6 +593,7 @@ export function AppProvider({ children }) {
         rooms,
         setRooms,
         addRoom,
+        updateRoom,
         deleteRoom,
         tenants,
         setTenants,

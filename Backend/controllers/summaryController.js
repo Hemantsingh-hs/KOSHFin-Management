@@ -1,5 +1,6 @@
 import Property from '../models/Property.js';
 import Room from '../models/Room.js';
+import Tenant from '../models/Tenant.js';
 import Transaction from '../models/Transaction.js';
 import Reminder from '../models/Reminder.js';
 
@@ -7,10 +8,13 @@ import Reminder from '../models/Reminder.js';
 // @route   GET /api/summary
 export const getSummary = async (req, res, next) => {
   try {
-    const properties = await Property.find();
-    const rooms = await Room.find();
-    const transactions = await Transaction.find();
-    const reminders = await Reminder.find();
+    const [properties, rooms, tenants, transactions, reminders] = await Promise.all([
+      Property.find(),
+      Room.find(),
+      Tenant.find(),
+      Transaction.find(),
+      Reminder.find(),
+    ]);
 
     // Calculate Property metrics
     const totalProperties = properties.length;
@@ -26,7 +30,10 @@ export const getSummary = async (req, res, next) => {
     }
 
     const occupancyRate = totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0;
-    const monthlyRentTotal = properties.reduce((acc, p) => acc + (Number(p.monthlyRent) || 0), 0);
+    const monthlyRentTotal =
+      tenants.length > 0
+        ? tenants.reduce((acc, t) => acc + (Number(t.monthlyRent) || 0), 0)
+        : properties.reduce((acc, p) => acc + (Number(p.monthlyRent) || 0), 0);
 
     // Calculate Pending Rent from unpaid Reminders
     const pendingRentTotal = reminders
@@ -47,7 +54,7 @@ export const getSummary = async (req, res, next) => {
     });
 
     const monthlySavings = monthlyIncome - monthlyExpenses;
-    const availableBalance = monthlyIncome >= monthlyExpenses ? monthlyIncome - monthlyExpenses : 0;
+    const availableBalance = monthlySavings;
     const currentMonth = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 
     const summary = {

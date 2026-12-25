@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 const roomSchema = new mongoose.Schema(
   {
-    id: { type: Number, index: true }, // e.g. 101, 102, 201
+    id: { type: Number, required: true, unique: true }, // e.g. 101, 102, 201
     propertyId: { type: Number, index: true },
     propertyName: { type: String, default: '' },
     floor: { type: String, default: '1st Floor' },

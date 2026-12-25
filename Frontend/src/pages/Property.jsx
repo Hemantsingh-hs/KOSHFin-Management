@@ -70,6 +70,7 @@ export default function Property({ setPage = () => {} }) {
     rent: '',
   });
   const [isAddingRoom, setIsAddingRoom] = useState(false);
+  const [floorRoomError, setFloorRoomError] = useState('');
 
   // Edit Details Modal State
   const [editDetailsProp, setEditDetailsProp] = useState(null);
@@ -84,6 +85,7 @@ export default function Property({ setPage = () => {} }) {
 
   // Delete Confirmation State
   const [deleteConfirmProp, setDeleteConfirmProp] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
 
   // Filtered properties
   const filteredProperties = useMemo(() => {
@@ -127,6 +129,7 @@ export default function Property({ setPage = () => {} }) {
   // Handle Configure Structure Modal
   const handleOpenStructure = (prop) => {
     setStructureProp(prop);
+    setFloorRoomError('');
     setActiveMenuId(null);
     const existingFloors = getDistinctFloors(prop);
     setNewFloorRoom({
@@ -181,11 +184,13 @@ export default function Property({ setPage = () => {} }) {
   // Handle Delete Property
   const handleConfirmDelete = async () => {
     if (!deleteConfirmProp) return;
+    setDeleteError('');
     try {
       await deleteProperty(deleteConfirmProp.id || deleteConfirmProp._id);
       setDeleteConfirmProp(null);
     } catch (err) {
       console.error('Failed to delete property:', err);
+      setDeleteError(err.message || 'Failed to delete property.');
     }
   };
 
@@ -220,10 +225,25 @@ export default function Property({ setPage = () => {} }) {
     e.preventDefault();
     if (!structureProp || !newFloorRoom.roomNumber.trim()) return;
 
+    const parsedRoomId = Number(newFloorRoom.roomNumber.trim());
+    if (!Number.isInteger(parsedRoomId) || parsedRoomId <= 0) {
+      setFloorRoomError('Please enter a valid positive room number.');
+      return;
+    }
+
+    const duplicateRoom = rooms.find((r) => Number(r.id) === parsedRoomId);
+    if (duplicateRoom) {
+      setFloorRoomError(
+        `Room number ${parsedRoomId} already exists${duplicateRoom.propertyName ? ` in ${duplicateRoom.propertyName}` : ''}. Please use a unique number.`
+      );
+      return;
+    }
+
+    setFloorRoomError('');
     setIsAddingRoom(true);
     try {
       await addRoom({
-        id: newFloorRoom.roomNumber.trim(),
+        id: parsedRoomId,
         propertyName: structureProp.name,
         propertyId: structureProp.id || structureProp._id,
         floor: newFloorRoom.floor,
@@ -235,6 +255,7 @@ export default function Property({ setPage = () => {} }) {
       setNewFloorRoom((prev) => ({ ...prev, roomNumber: '' }));
     } catch (err) {
       console.error('Failed to add room to floor:', err);
+      setFloorRoomError(err.message || 'Failed to add room. Room number must be unique.');
     } finally {
       setIsAddingRoom(false);
     }
@@ -540,6 +561,7 @@ export default function Property({ setPage = () => {} }) {
                         <button
                           onClick={() => {
                             setActiveMenuId(null);
+                            setDeleteError('');
                             setDeleteConfirmProp(prop);
                           }}
                           className="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
@@ -866,7 +888,7 @@ export default function Property({ setPage = () => {} }) {
                           <div className="flex flex-wrap gap-1.5">
                             {floorRooms.map((r) => (
                               <span
-                                key={r.id}
+                                key={r._id || r.id}
                                 className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
                                   r.status === 'Occupied' || (r.occupants && r.occupants.length > 0)
                                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -913,20 +935,33 @@ export default function Property({ setPage = () => {} }) {
 
                     <div>
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        Room Number / Label
+                        Room Number
                       </label>
                       <input
-                        type="text"
-                        placeholder="e.g. 101, 201-A"
+                        type="number"
+                        min="1"
+                        step="1"
+                        placeholder="e.g. 101, 201"
                         value={newFloorRoom.roomNumber}
-                        onChange={(e) =>
-                          setNewFloorRoom({ ...newFloorRoom, roomNumber: e.target.value })
-                        }
+                        onChange={(e) => {
+                          setNewFloorRoom({ ...newFloorRoom, roomNumber: e.target.value });
+                          if (floorRoomError) setFloorRoomError('');
+                        }}
                         required
-                        className="w-full px-3 py-1.5 bg-white text-xs rounded-xl border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                        className={`w-full px-3 py-1.5 bg-white text-xs rounded-xl border focus:outline-none ${
+                          floorRoomError
+                            ? 'border-rose-400 focus:border-rose-500'
+                            : 'border-slate-200 focus:border-[#5243C2]'
+                        }`}
                       />
                     </div>
                   </div>
+
+                  {floorRoomError && (
+                    <div className="px-3 py-2 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl">
+                      {floorRoomError}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
@@ -1193,11 +1228,19 @@ export default function Property({ setPage = () => {} }) {
               <p className="text-xs text-slate-500 mt-1">
                 Are you sure you want to remove <span className="font-bold text-slate-800">{deleteConfirmProp.name}</span>? This property record will be permanently deleted.
               </p>
+              {deleteError && (
+                <div className="mt-3 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+                  {deleteError}
+                </div>
+              )}
             </div>
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setDeleteConfirmProp(null)}
+                onClick={() => {
+                  setDeleteConfirmProp(null);
+                  setDeleteError('');
+                }}
                 className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition cursor-pointer"
               >
                 Cancel

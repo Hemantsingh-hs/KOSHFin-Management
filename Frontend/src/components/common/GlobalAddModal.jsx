@@ -1,10 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, ArrowRight, Plus, Upload, Image as ImageIcon, Sparkles, Check, Trash2, Camera } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PROPERTY_PRESET_IMAGES, processImageFile } from '../../utils/imageHelper';
 
 export default function GlobalAddModal() {
-  const { isAddModalOpen, setIsAddModalOpen, addModalType, setAddModalType, addTransaction, addProperty, addRoom, addTenant, properties } = useApp();
+  const { isAddModalOpen, setIsAddModalOpen, addModalType, setAddModalType, addTransaction, addProperty, addRoom, addTenant, properties, rooms } = useApp();
 
   // Transaction state
   const [txForm, setTxForm] = useState({
@@ -48,6 +48,15 @@ export default function GlobalAddModal() {
     ac: true,
     attachedBath: true,
   });
+  const [roomError, setRoomError] = useState('');
+  const [isSubmittingRoom, setIsSubmittingRoom] = useState(false);
+
+  useEffect(() => {
+    setRoomError('');
+    if (isAddModalOpen && properties.length > 0 && !roomForm.propertyId) {
+      setRoomForm((prev) => ({ ...prev, propertyId: properties[0].id }));
+    }
+  }, [isAddModalOpen, addModalType, properties]);
 
   // Tenant state
   const [tenantForm, setTenantForm] = useState({
@@ -64,7 +73,7 @@ export default function GlobalAddModal() {
 
   if (!isAddModalOpen) return null;
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (addModalType === 'transaction') {
       if (!txForm.title || !txForm.amount) return;
@@ -84,12 +93,49 @@ export default function GlobalAddModal() {
       };
       addProperty(formatted);
     } else if (addModalType === 'room') {
-      if (!roomForm.id) return;
-      const selectedProp = properties.find((p) => p.id === Number(roomForm.propertyId));
-      addRoom({
-        ...roomForm,
-        propertyName: selectedProp ? selectedProp.name : (properties[0]?.name || 'Default Property'),
-      });
+      const trimmedId = String(roomForm.id || '').trim();
+      const parsedId = Number(trimmedId);
+      if (!trimmedId || !Number.isInteger(parsedId) || parsedId <= 0) {
+        setRoomError('Please enter a valid positive room number.');
+        return;
+      }
+
+      const duplicateRoom = (rooms || []).find((r) => Number(r.id) === parsedId);
+      if (duplicateRoom) {
+        setRoomError(
+          `Room number ${parsedId} already exists${duplicateRoom.propertyName ? ` in ${duplicateRoom.propertyName}` : ''}. Please use a unique number.`
+        );
+        return;
+      }
+
+      const resolvedPropertyId = roomForm.propertyId || properties[0]?.id || 1;
+      const selectedProp = properties.find((p) => Number(p.id) === Number(resolvedPropertyId));
+
+      setIsSubmittingRoom(true);
+      setRoomError('');
+      try {
+        await addRoom({
+          ...roomForm,
+          id: parsedId,
+          propertyId: Number(resolvedPropertyId),
+          propertyName: selectedProp ? selectedProp.name : (properties[0]?.name || 'Default Property'),
+        });
+        setRoomForm({
+          id: '',
+          propertyId: properties[0]?.id || '',
+          floor: '1st Floor',
+          type: 'Double Sharing',
+          rent: '',
+          ac: true,
+          attachedBath: true,
+        });
+        setIsAddModalOpen(false);
+      } catch (err) {
+        setRoomError(err.message || 'Failed to add room. Please use a unique room number.');
+      } finally {
+        setIsSubmittingRoom(false);
+      }
+      return;
     } else if (addModalType === 'tenant') {
       if (!tenantForm.name) return;
       addTenant(tenantForm);
@@ -546,16 +592,31 @@ export default function GlobalAddModal() {
 
           {addModalType === 'room' && (
             <>
+              {roomError && (
+                <div className="px-3.5 py-2.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl">
+                  {roomError}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Room Number</label>
                   <input
-                    type="text"
+                    type="number"
+                    min="1"
+                    step="1"
                     placeholder="e.g. 104, 203"
                     value={roomForm.id}
-                    onChange={(e) => setRoomForm({ ...roomForm, id: e.target.value })}
+                    onChange={(e) => {
+                      setRoomForm({ ...roomForm, id: e.target.value });
+                      if (roomError) setRoomError('');
+                    }}
                     required
-                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                    className={`w-full px-3.5 py-2.5 text-sm rounded-xl border focus:outline-none ${
+                      roomError
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : 'border-slate-200 focus:border-[#5243C2]'
+                    }`}
                   />
                 </div>
 
@@ -716,10 +777,11 @@ export default function GlobalAddModal() {
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 bg-[#5243C2] hover:bg-[#4335a9] text-white text-xs font-bold rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
+              disabled={addModalType === 'room' && isSubmittingRoom}
+              className="px-6 py-2.5 bg-[#5243C2] hover:bg-[#4335a9] disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Save Record</span>
+              <span>{addModalType === 'room' && isSubmittingRoom ? 'Saving...' : 'Save Record'}</span>
             </button>
           </div>
         </form>

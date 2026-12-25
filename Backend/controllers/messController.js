@@ -18,10 +18,10 @@ export const getMessMenu = async (req, res, next) => {
           { day: 'Sunday', breakfast: 'Special Chole Kulche / Upma + Chai', lunch: 'Special Feast (Chicken Sukka / Paneer Tikka Thali)', dinner: 'Light Dinner: Veg Biryani, Mirchi Salan, Ice Cream' },
         ],
         todayAttendance: {
-          breakfast: 24,
-          lunch: 19,
-          snacks: 21,
-          dinner: 26,
+          breakfast: 0,
+          lunch: 0,
+          snacks: 0,
+          dinner: 0,
         },
       });
     }

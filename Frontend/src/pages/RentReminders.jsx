@@ -25,6 +25,7 @@ import { api } from '../services/api';
 
 export default function RentReminders() {
   const {
+    user,
     reminders,
     tenants,
     markRentPaid,
@@ -33,6 +34,8 @@ export default function RentReminders() {
     sendBulkWhatsAppReminders,
     addReminder,
   } = useApp();
+
+  const activeUpiId = user?.upiId?.trim() || 'koshfin@okhdfcbank';
 
   const [autoReminderEnabled, setAutoReminderEnabled] = useState(true);
   const [bulkSentSuccess, setBulkSentSuccess] = useState(false);
@@ -140,13 +143,14 @@ export default function RentReminders() {
 
   // Helper to generate professional WhatsApp message
   const createWhatsAppText = (r) => {
+    const cleanDue = (r.dueDate || 'Immediate').replace(/^due\s+(on\s+)?/i, '').trim() || 'Immediate';
     return (
       `🔔 *KoshFin Rent Reminder*\n\n` +
       `Hello *${r.tenantName}*,\n` +
       `Friendly reminder regarding your monthly rent for *${r.property}*, Room *${r.room}*.\n\n` +
       `💵 *Amount Due:* ₹${Number(r.amount)?.toLocaleString('en-IN')}\n` +
-      `📅 *Due Date:* ${r.dueDate || 'Immediate'}\n` +
-      `💳 *UPI ID:* koshfin@okhdfcbank\n\n` +
+      `📅 *Due Date:* ${cleanDue}\n` +
+      `💳 *UPI ID:* ${r.upiId || activeUpiId}\n\n` +
       `Kindly make the payment and share the transaction screenshot. Thank you! 🙏`
     );
   };
@@ -249,32 +253,40 @@ export default function RentReminders() {
   };
 
   // Submit Schedule Modal
-  const handleScheduleSubmit = (e) => {
+  const handleScheduleSubmit = async (e) => {
     e.preventDefault();
-    if (selectedReminderForEdit) {
-      scheduleReminder(selectedReminderForEdit.id, {
-        scheduledDate: formData.scheduledDate,
-        scheduledTime: formData.scheduledTime,
-        phone: formData.phone,
-        autoSend: formData.autoSend,
-      });
-      showNotice(`Updated schedule for ${formData.tenantName} (${formData.scheduledDate} at ${formData.scheduledTime})`);
-    } else {
-      addReminder({
-        tenantId: formData.tenantId,
-        tenantName: formData.tenantName,
-        phone: formData.phone,
-        property: formData.property,
-        room: formData.room,
-        amount: Number(formData.amount),
-        dueDate: formData.dueDate,
-        scheduledDate: formData.scheduledDate,
-        scheduledTime: formData.scheduledTime,
-        autoSend: formData.autoSend,
-      });
-      showNotice(`Scheduled automated reminder for ${formData.tenantName} on ${formData.scheduledDate} at ${formData.scheduledTime}`);
+    try {
+      if (selectedReminderForEdit) {
+        await scheduleReminder(selectedReminderForEdit.id || selectedReminderForEdit._id, {
+          scheduledDate: formData.scheduledDate,
+          scheduledTime: formData.scheduledTime,
+          phone: formData.phone.trim(),
+          amount: Number(formData.amount),
+          dueDate: formData.dueDate,
+          upiId: activeUpiId,
+          autoSend: formData.autoSend,
+        });
+        showNotice(`Updated schedule & phone for ${formData.tenantName} (${formData.scheduledDate} at ${formData.scheduledTime})`);
+      } else {
+        await addReminder({
+          tenantId: formData.tenantId,
+          tenantName: formData.tenantName,
+          phone: formData.phone.trim(),
+          property: formData.property,
+          room: formData.room,
+          amount: Number(formData.amount),
+          dueDate: formData.dueDate,
+          upiId: activeUpiId,
+          scheduledDate: formData.scheduledDate,
+          scheduledTime: formData.scheduledTime,
+          autoSend: formData.autoSend,
+        });
+        showNotice(`Scheduled automated reminder for ${formData.tenantName} on ${formData.scheduledDate} at ${formData.scheduledTime}`);
+      }
+      setIsScheduleModalOpen(false);
+    } catch (err) {
+      showNotice(`Failed to save schedule: ${err.message}`);
     }
-    setIsScheduleModalOpen(false);
   };
 
   return (
@@ -734,7 +746,7 @@ export default function RentReminders() {
                   <span>WhatsApp Message Preview:</span>
                 </p>
                 <div className="whitespace-pre-line font-mono bg-white p-2 rounded border border-slate-200 text-[10px] text-slate-700">
-                  {`Hello ${formData.tenantName || 'Tenant'},\nRent reminder from KoshFin for ${formData.property || 'PG'} Room ${formData.room || '-'}.\nAmount: ₹${Number(formData.amount || 0).toLocaleString('en-IN')}\nDue Date: ${formData.dueDate}\nUPI ID: koshfin@okhdfcbank`}
+                  {`Hello ${formData.tenantName || 'Tenant'},\nRent reminder from KoshFin for ${formData.property || 'PG'} Room ${formData.room || '-'}.\nAmount: ₹${Number(formData.amount || 0).toLocaleString('en-IN')}\nDue Date: ${(formData.dueDate || 'Immediate').replace(/^due\s+(on\s+)?/i, '').trim() || 'Immediate'}\nUPI ID: ${activeUpiId}`}
                 </div>
               </div>
 

@@ -15,7 +15,8 @@ import {
   Bell,
   Settings,
   LogOut,
-  LayoutGrid
+  LayoutGrid,
+  ArrowLeft,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -52,7 +53,64 @@ export default function Sidebar({ activeTab = 'Dashboard', setActiveTab }) {
     };
   }, [isResizing]);
 
-  const menuSections = [
+  const isMessSection = activeTab === 'Mess Management' || activeTab === 'Mess Reports';
+  const isPGSection =
+    activeTab === 'PG / Property' ||
+    activeTab === 'Rooms' ||
+    activeTab === 'Tenants' ||
+    activeTab === 'Rent & Reminders';
+
+  const messMenuSections = [
+    {
+      title: 'MESS WORKSPACE',
+      items: [
+        { name: 'Mess Management', icon: UtensilsCrossed },
+        { name: 'Mess Reports', icon: BarChart3 },
+      ],
+    },
+    {
+      title: 'MESS FINANCE',
+      items: [
+        { name: 'Transactions', icon: ArrowLeftRight },
+        { name: 'Income', icon: TrendingUp },
+        { name: 'Expenses', icon: TrendingDown },
+      ],
+    },
+    {
+      title: 'INSIGHTS',
+      items: [
+        { name: 'AI Assistant', icon: Bot },
+      ],
+    },
+  ];
+
+  const pgMenuSections = [
+    {
+      title: 'PG & ROOMS',
+      items: [
+        { name: 'PG / Property', icon: Building2 },
+        { name: 'Rooms', icon: DoorOpen },
+        { name: 'Tenants', icon: Users },
+        { name: 'Rent & Reminders', icon: BellRing },
+      ],
+    },
+    {
+      title: 'PG FINANCE',
+      items: [
+        { name: 'Transactions', icon: ArrowLeftRight },
+        { name: 'Income', icon: TrendingUp },
+        { name: 'Expenses', icon: TrendingDown },
+      ],
+    },
+    {
+      title: 'INSIGHTS',
+      items: [
+        { name: 'AI Assistant', icon: Bot },
+      ],
+    },
+  ];
+
+  const mainMenuSections = [
     {
       title: 'OVERVIEW',
       items: [
@@ -71,6 +129,7 @@ export default function Sidebar({ activeTab = 'Dashboard', setActiveTab }) {
       title: 'PROPERTY & MESS',
       items: [
         { name: 'PG / Property', icon: Building2 },
+        { name: 'Rooms', icon: DoorOpen },
         { name: 'Tenants', icon: Users },
         { name: 'Rent & Reminders', icon: BellRing },
         { name: 'Mess Management', icon: UtensilsCrossed },
@@ -85,6 +144,12 @@ export default function Sidebar({ activeTab = 'Dashboard', setActiveTab }) {
       ],
     },
   ];
+
+  const menuSections = isMessSection
+    ? messMenuSections
+    : isPGSection
+    ? pgMenuSections
+    : mainMenuSections;
 
   const handleLogout = () => {
     if (confirm("Are you sure you want to log out?")) {
@@ -102,7 +167,7 @@ export default function Sidebar({ activeTab = 'Dashboard', setActiveTab }) {
         {/* Brand Logo (Matches Figma FinTracker) */}
         <div
           onClick={() => setActiveTab && setActiveTab('Dashboard')}
-          className="flex items-center space-x-3 px-2 mb-6 cursor-pointer"
+          className="flex items-center space-x-3 px-2 mb-5 cursor-pointer"
         >
           <div className="w-9 h-9 rounded-xl bg-[#5243C2] flex items-center justify-center text-white shadow-sm">
             <LayoutGrid className="w-5 h-5 fill-white" />
@@ -111,6 +176,29 @@ export default function Sidebar({ activeTab = 'Dashboard', setActiveTab }) {
             FinTracker
           </span>
         </div>
+
+        {/* Focused Workspace Banner & Back to Main Dashboard Button */}
+        {(isMessSection || isPGSection) && (
+          <div className="mb-5 space-y-2">
+            <button
+              onClick={() => setActiveTab && setActiveTab('Dashboard')}
+              className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200/80 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-slate-500" />
+              <span>Back to Main Dashboard</span>
+            </button>
+            <div className="px-3 py-1.5 rounded-lg bg-[#F0EEFE] border border-[#5243C2]/20 flex items-center gap-2">
+              {isMessSection ? (
+                <UtensilsCrossed className="w-3.5 h-3.5 text-[#5243C2]" />
+              ) : (
+                <Building2 className="w-3.5 h-3.5 text-[#5243C2]" />
+              )}
+              <span className="text-[11px] font-bold text-[#5243C2] uppercase tracking-wider">
+                {isMessSection ? 'Mess Section Only' : 'PG & Rooms Only'}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Navigation Categories */}
         <div className="space-y-6">

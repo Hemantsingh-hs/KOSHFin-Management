@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   UtensilsCrossed,
   Users,
@@ -23,6 +23,10 @@ import {
   Sun,
   Moon,
   Sparkles,
+  Eye,
+  MessageSquare,
+  History,
+  CalendarClock,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
@@ -39,69 +43,221 @@ export default function MessReports({ setPage = () => {} }) {
   const [filterPlan, setFilterPlan] = useState('All'); // 'All' | 'Monthly' | 'Daily'
   const [filterStatus, setFilterStatus] = useState('All'); // 'All' | 'Paid' | 'Pending'
 
-  // Diners / Subscribers Local State (initialized with realistic starting data, persistable in session)
-  const [diners, setDiners] = useState([
+  const parseDateSafe = (str) => {
+    if (!str || str === 'Today') return new Date();
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? new Date() : d;
+  };
+
+  const formatDateDisplay = (date) => {
+    if (!date || isNaN(date.getTime())) return 'N/A';
+    return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+
+  const getLocalTodayISO = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  };
+
+  const formatPhoneForWhatsApp = (phone) => {
+    if (!phone) return '';
+    let digits = String(phone).replace(/[^0-9]/g, '');
+    if (digits.length === 10) digits = '91' + digits;
+    return digits.length >= 10 ? digits : '';
+  };
+
+  const getNextPaymentInfo = (diner) => {
+    if (!diner) return { label: 'N/A', amount: 0, badge: 'Info', tone: 'slate', dueDateObj: null };
+    const rate = Number(diner.rate || 0);
+
+    if (diner.planType === 'Daily') {
+      return {
+        label: 'Pay-per-meal (Next visit)',
+        amount: rate,
+        badge: 'Daily Plan',
+        tone: 'blue',
+        dueDateObj: null,
+      };
+    }
+
+    const history = Array.isArray(diner.paymentHistory) ? diner.paymentHistory : [];
+    const latestPaid = history
+      .filter((p) => p.status === 'Paid')
+      .sort((a, b) => parseDateSafe(b.date) - parseDateSafe(a.date))[0];
+
+    let nextDate = null;
+    if (diner.status === 'Paid') {
+      const base = latestPaid ? parseDateSafe(latestPaid.date) : parseDateSafe(diner.joinedDate);
+      nextDate = new Date(base);
+      nextDate.setMonth(nextDate.getMonth() + 1);
+    } else {
+      nextDate = latestPaid ? new Date(parseDateSafe(latestPaid.date)) : parseDateSafe(diner.joinedDate);
+      if (latestPaid) nextDate.setMonth(nextDate.getMonth() + 1);
+    }
+
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const diffDays = Math.ceil((nextDate.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+
+    if (diner.status !== 'Paid') {
+      return {
+        label: formatDateDisplay(nextDate),
+        amount: rate,
+        badge: diffDays < 0 ? `Overdue (${Math.abs(diffDays)}d)` : 'Due Now',
+        tone: 'amber',
+        dueDateObj: nextDate,
+      };
+    }
+
+    if (diffDays <= 0) {
+      return {
+        label: formatDateDisplay(nextDate),
+        amount: rate,
+        badge: 'Due Today',
+        tone: 'amber',
+        dueDateObj: nextDate,
+      };
+    }
+
+    if (diffDays <= 5) {
+      return {
+        label: formatDateDisplay(nextDate),
+        amount: rate,
+        badge: `In ${diffDays} day(s)`,
+        tone: 'blue',
+        dueDateObj: nextDate,
+      };
+    }
+
+    return {
+      label: formatDateDisplay(nextDate),
+      amount: rate,
+      badge: `Upcoming (${diffDays}d)`,
+      tone: 'emerald',
+      dueDateObj: nextDate,
+    };
+  };
+
+  const defaultMessName = messProperties[0]?.name || 'Standard Mess';
+  const STORAGE_KEY = 'koshfin_mess_diners_v1';
+
+  const buildInitialDiners = () => [
     {
       id: 'd-1',
       name: 'Aman Sharma',
       phone: '+91 98765 43210',
-      messName: messProperties[0]?.name || 'Standard Mess',
+      messName: defaultMessName,
       planType: 'Monthly',
       rate: 3500,
       meals: 'All 3 Meals',
       diet: 'Veg',
       joinedDate: '01 Oct 2026',
       status: 'Paid',
+      paymentHistory: [
+        { id: 'p-101', date: '01 Oct 2026', amount: 3500, method: 'UPI', period: 'Oct 2026', status: 'Paid', notes: 'Joining payment' },
+        { id: 'p-102', date: '01 Nov 2026', amount: 3500, method: 'UPI', period: 'Nov 2026', status: 'Paid', notes: 'Monthly renewal' },
+        { id: 'p-103', date: '01 Dec 2026', amount: 3500, method: 'UPI', period: 'Dec 2026', status: 'Paid', notes: 'Monthly renewal' },
+      ],
     },
     {
       id: 'd-2',
       name: 'Pooja Verma',
       phone: '+91 98112 23344',
-      messName: messProperties[0]?.name || 'Standard Mess',
+      messName: defaultMessName,
       planType: 'Monthly',
       rate: 3500,
       meals: 'Lunch + Dinner',
       diet: 'Non-Veg',
       joinedDate: '05 Oct 2026',
       status: 'Paid',
+      paymentHistory: [
+        { id: 'p-201', date: '05 Oct 2026', amount: 3500, method: 'Bank Transfer', period: 'Oct 2026', status: 'Paid', notes: 'Joining payment' },
+        { id: 'p-202', date: '05 Dec 2026', amount: 3500, method: 'UPI', period: 'Dec 2026', status: 'Paid', notes: 'Monthly renewal' },
+      ],
     },
     {
       id: 'd-3',
       name: 'Rohan Mehra',
       phone: '+91 97234 56789',
-      messName: messProperties[0]?.name || 'Standard Mess',
+      messName: defaultMessName,
       planType: 'Daily',
       rate: 100,
       meals: 'Dinner Walk-in',
       diet: 'Veg',
       joinedDate: '27 Oct 2026',
       status: 'Paid',
+      paymentHistory: [
+        { id: 'p-301', date: '27 Oct 2026', amount: 100, method: 'Cash', period: 'Walk-in Dinner', status: 'Paid', notes: 'Single meal token' },
+      ],
     },
     {
       id: 'd-4',
       name: 'Vikas Kumar',
       phone: '+91 99887 76655',
-      messName: messProperties[0]?.name || 'Standard Mess',
+      messName: defaultMessName,
       planType: 'Monthly',
       rate: 3500,
       meals: 'All 3 Meals',
       diet: 'Veg',
       joinedDate: '10 Oct 2026',
       status: 'Pending',
+      paymentHistory: [
+        { id: 'p-401', date: '10 Oct 2026', amount: 3500, method: 'Cash', period: 'Oct 2026', status: 'Paid', notes: 'Joining payment' },
+      ],
     },
     {
       id: 'd-5',
       name: 'Sneha Patel',
       phone: '+91 98450 12345',
-      messName: messProperties[0]?.name || 'Standard Mess',
+      messName: defaultMessName,
       planType: 'Daily',
       rate: 120,
       meals: 'Lunch Special',
       diet: 'Non-Veg',
       joinedDate: '27 Oct 2026',
       status: 'Paid',
+      paymentHistory: [
+        { id: 'p-501', date: '27 Oct 2026', amount: 120, method: 'UPI', period: 'Walk-in Lunch', status: 'Paid', notes: 'Special thali' },
+      ],
     },
-  ]);
+  ];
+
+  // Diners / Subscribers State (persisted in localStorage so payment logs survive reloads)
+  const [diners, setDiners] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // fall back to default list
+    }
+    return buildInitialDiners();
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(diners));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [diners]);
+
+  // Member Details Modal State
+  const [selectedDinerId, setSelectedDinerId] = useState(null);
+  const selectedDiner = useMemo(
+    () => diners.find((d) => d.id === selectedDinerId) || null,
+    [diners, selectedDinerId]
+  );
+  const [isRecordPayOpen, setIsRecordPayOpen] = useState(false);
+  const [recordPayForm, setRecordPayForm] = useState({
+    amount: '',
+    date: getLocalTodayISO(),
+    method: 'UPI',
+    period: '',
+    notes: '',
+  });
 
   // Modals
   const [isAddDinerModalOpen, setIsAddDinerModalOpen] = useState(false);
@@ -169,6 +325,12 @@ export default function MessReports({ setPage = () => {} }) {
     e.preventDefault();
     if (!newDiner.name.trim()) return;
 
+    const todayDisplay = formatDateDisplay(new Date());
+    const periodLabel =
+      newDiner.planType === 'Monthly'
+        ? new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+        : 'Initial Meal';
+
     const created = {
       id: `d-${Date.now()}`,
       name: newDiner.name.trim(),
@@ -178,8 +340,22 @@ export default function MessReports({ setPage = () => {} }) {
       rate: Number(newDiner.rate) || (newDiner.planType === 'Monthly' ? 3500 : 100),
       meals: newDiner.meals,
       diet: newDiner.diet,
-      joinedDate: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      joinedDate: todayDisplay,
       status: newDiner.status,
+      paymentHistory:
+        newDiner.status === 'Paid'
+          ? [
+              {
+                id: `p-${Date.now()}`,
+                date: todayDisplay,
+                amount: Number(newDiner.rate) || (newDiner.planType === 'Monthly' ? 3500 : 100),
+                method: 'UPI',
+                period: periodLabel,
+                status: 'Paid',
+                notes: 'Initial subscription payment',
+              },
+            ]
+          : [],
     };
 
     setDiners([created, ...diners]);
@@ -203,6 +379,7 @@ export default function MessReports({ setPage = () => {} }) {
     const rate = Number(walkinForm.ratePerMeal) || 100;
     const totalAmount = qty * rate;
 
+    const todayDisplay = formatDateDisplay(new Date());
     const walkinRecord = {
       id: `d-${Date.now()}`,
       name: walkinForm.name.trim() || 'Walk-in Diner',
@@ -212,8 +389,19 @@ export default function MessReports({ setPage = () => {} }) {
       rate: totalAmount,
       meals: `${walkinForm.mealType} (${qty} ${qty > 1 ? 'meals' : 'meal'})`,
       diet: 'Veg',
-      joinedDate: 'Today',
+      joinedDate: todayDisplay,
       status: 'Paid',
+      paymentHistory: [
+        {
+          id: `p-${Date.now()}`,
+          date: todayDisplay,
+          amount: totalAmount,
+          method: walkinForm.paymentMethod,
+          period: `${walkinForm.mealType} Walk-in`,
+          status: 'Paid',
+          notes: `${qty} plate(s) @ ₹${rate}`,
+        },
+      ],
     };
 
     setDiners([walkinRecord, ...diners]);
@@ -232,19 +420,90 @@ export default function MessReports({ setPage = () => {} }) {
       addTransaction({
         title: `Mess Walk-in: ${walkinForm.mealType} x ${qty}`,
         amount: totalAmount,
-        type: 'Income',
+        type: 'income',
         category: 'Food',
         method: walkinForm.paymentMethod,
         date: new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
         notes: `Walk-in meal tokens issued at ${walkinForm.messName}`,
-      });
+      }).catch((err) => console.error('Walk-in transaction log error:', err));
     }
 
     setIsWalkinModalOpen(false);
   };
 
+  // Open Member Details Modal
+  const handleOpenMemberDetails = (diner) => {
+    setSelectedDinerId(diner.id);
+    setIsRecordPayOpen(false);
+    const defaultPeriod =
+      diner.planType === 'Monthly'
+        ? new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+        : `${diner.meals || 'Meal'} Payment`;
+    setRecordPayForm({
+      amount: String(diner.rate || ''),
+      date: getLocalTodayISO(),
+      method: 'UPI',
+      period: defaultPeriod,
+      notes: '',
+    });
+  };
+
+  // Record a new payment for a mess member
+  const handleRecordMemberPayment = async (e) => {
+    e.preventDefault();
+    if (!selectedDiner) return;
+    const amt = Number(recordPayForm.amount);
+    if (!amt || amt <= 0) return;
+
+    const payDateObj = parseDateSafe(recordPayForm.date);
+    const formattedPayDate = formatDateDisplay(payDateObj);
+    const newPayment = {
+      id: `p-${Date.now()}`,
+      date: formattedPayDate,
+      amount: amt,
+      method: recordPayForm.method,
+      period:
+        recordPayForm.period.trim() ||
+        payDateObj.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+      status: 'Paid',
+      notes: recordPayForm.notes.trim() || `${selectedDiner.planType} mess fee`,
+    };
+
+    setDiners((prev) =>
+      prev.map((d) =>
+        d.id === selectedDiner.id
+          ? {
+              ...d,
+              status: 'Paid',
+              paymentHistory: [newPayment, ...(d.paymentHistory || [])],
+            }
+          : d
+      )
+    );
+
+    if (addTransaction) {
+      try {
+        await addTransaction({
+          title: `Mess Fee - ${selectedDiner.name}`,
+          amount: amt,
+          type: 'income',
+          category: 'Food',
+          method: recordPayForm.method,
+          date: payDateObj.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
+          notes: `${selectedDiner.messName} · ${newPayment.period}`,
+        });
+      } catch (err) {
+        console.error('Failed to log mess payment transaction:', err);
+      }
+    }
+
+    setIsRecordPayOpen(false);
+    setRecordPayForm((prev) => ({ ...prev, notes: '' }));
+  };
+
   // Toggle Payment Status
-  const handleTogglePayment = (dinerId) => {
+  const handleTogglePayment = (e, dinerId) => {
+    e.stopPropagation();
     setDiners((prev) =>
       prev.map((d) =>
         d.id === dinerId
@@ -255,8 +514,10 @@ export default function MessReports({ setPage = () => {} }) {
   };
 
   // Delete Diner
-  const handleDeleteDiner = (dinerId) => {
+  const handleDeleteDiner = (e, dinerId) => {
+    e.stopPropagation();
     setDiners((prev) => prev.filter((d) => d.id !== dinerId));
+    if (selectedDinerId === dinerId) setSelectedDinerId(null);
   };
 
   // Quick Attendance Increment
@@ -559,13 +820,20 @@ export default function MessReports({ setPage = () => {} }) {
                 <th className="pb-3 px-3">FACILITY</th>
                 <th className="pb-3 px-3">RATE / FEE</th>
                 <th className="pb-3 px-3">MEALS / DIET</th>
+                <th className="pb-3 px-3">NEXT PAYMENT</th>
                 <th className="pb-3 px-3">PAYMENT</th>
                 <th className="pb-3 px-3 text-right">ACTIONS</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredDiners.map((diner) => (
-                <tr key={diner.id} className="hover:bg-slate-50/70 transition-colors">
+              {filteredDiners.map((diner) => {
+                const nextInfo = getNextPaymentInfo(diner);
+                return (
+                <tr
+                  key={diner.id}
+                  onClick={() => handleOpenMemberDetails(diner)}
+                  className="hover:bg-slate-50/90 transition-colors cursor-pointer"
+                >
                   <td className="py-3 px-3">
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-[#5243C2]/10 text-[#5243C2] font-bold flex items-center justify-center shrink-0 text-xs">
@@ -619,8 +887,25 @@ export default function MessReports({ setPage = () => {} }) {
                   </td>
 
                   <td className="py-3 px-3">
+                    <span className="font-semibold text-slate-800 block whitespace-nowrap">
+                      {nextInfo.label}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold whitespace-nowrap ${
+                        nextInfo.tone === 'amber'
+                          ? 'text-amber-600'
+                          : nextInfo.tone === 'emerald'
+                          ? 'text-emerald-600'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {nextInfo.badge}
+                    </span>
+                  </td>
+
+                  <td className="py-3 px-3">
                     <button
-                      onClick={() => handleTogglePayment(diner.id)}
+                      onClick={(e) => handleTogglePayment(e, diner.id)}
                       className={`px-2.5 py-1 rounded-full text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition ${
                         diner.status === 'Paid'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
@@ -642,9 +927,19 @@ export default function MessReports({ setPage = () => {} }) {
                     </button>
                   </td>
 
-                  <td className="py-3 px-3 text-right">
+                  <td className="py-3 px-3 text-right whitespace-nowrap">
                     <button
-                      onClick={() => handleDeleteDiner(diner.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenMemberDetails(diner);
+                      }}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-[#5243C2] hover:bg-indigo-50 transition cursor-pointer mr-1"
+                      title="View member details & payment history"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={(e) => handleDeleteDiner(e, diner.id)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                       title="Remove diner"
                     >
@@ -652,11 +947,12 @@ export default function MessReports({ setPage = () => {} }) {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
 
               {filteredDiners.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     No subscribers match the current filters.
                   </td>
                 </tr>
@@ -665,6 +961,295 @@ export default function MessReports({ setPage = () => {} }) {
           </table>
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* Mess Member Details Modal (Past & Next Payments) */}
+      {/* ========================================================= */}
+      {selectedDiner && (() => {
+        const nextInfo = getNextPaymentInfo(selectedDiner);
+        const history = Array.isArray(selectedDiner.paymentHistory)
+          ? selectedDiner.paymentHistory
+          : [];
+        const totalPaid = history
+          .filter((p) => p.status === 'Paid')
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        const waPhone = formatPhoneForWhatsApp(selectedDiner.phone);
+        const waText = encodeURIComponent(
+          `Hello ${selectedDiner.name},\nFriendly reminder from ${selectedDiner.messName} (KoshFin).\nYour mess fee of ₹${Number(nextInfo.amount).toLocaleString('en-IN')} (${selectedDiner.planType} Plan) is due on ${nextInfo.label}.\nPlease share the screenshot after payment. Thank you!`
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="relative w-full max-w-2xl max-h-[90vh] flex flex-col bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200 animate-in fade-in zoom-in-95">
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 p-5 border-b border-slate-100 bg-slate-50/70 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-[#5243C2] text-white font-black text-base flex items-center justify-center shrink-0">
+                    {selectedDiner.name.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-black text-slate-900 truncate">
+                        {selectedDiner.name}
+                      </h3>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          selectedDiner.status === 'Paid'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                        }`}
+                      >
+                        {selectedDiner.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1">
+                        <Phone className="w-3 h-3 text-slate-400" />
+                        {selectedDiner.phone || 'N/A'}
+                      </span>
+                      <span>·</span>
+                      <span>{selectedDiner.messName}</span>
+                      <span>·</span>
+                      <span>Joined {selectedDiner.joinedDate}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setSelectedDinerId(null)}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
+                {/* Summary Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/80">
+                    <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Total Paid So Far
+                    </span>
+                    <p className="text-xl font-black text-emerald-800 mt-1">
+                      ₹{totalPaid.toLocaleString('en-IN')}
+                    </p>
+                    <p className="text-[11px] text-emerald-700/80 mt-0.5">
+                      {history.length} payment(s) recorded
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200/80">
+                    <span className="text-[10px] font-bold text-[#5243C2] uppercase tracking-wider flex items-center gap-1">
+                      <CreditCard className="w-3.5 h-3.5" />
+                      {selectedDiner.planType === 'Monthly' ? 'Next Payment Amount' : 'Rate Per Meal'}
+                    </span>
+                    <p className="text-xl font-black text-[#5243C2] mt-1">
+                      ₹{Number(nextInfo.amount).toLocaleString('en-IN')}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {selectedDiner.meals} · {selectedDiner.diet}
+                    </p>
+                  </div>
+
+                  <div
+                    className={`p-3.5 rounded-2xl border ${
+                      nextInfo.tone === 'amber'
+                        ? 'bg-amber-50 border-amber-200'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 ${
+                        nextInfo.tone === 'amber' ? 'text-amber-700' : 'text-slate-600'
+                      }`}
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      Next Payment Date
+                    </span>
+                    <p className="text-base font-black text-slate-900 mt-1">
+                      {nextInfo.label}
+                    </p>
+                    <span
+                      className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        nextInfo.tone === 'amber'
+                          ? 'bg-amber-100 text-amber-800'
+                          : nextInfo.tone === 'emerald'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-blue-100 text-blue-800'
+                      }`}
+                    >
+                      {nextInfo.badge}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Action Bar: Record Payment / WhatsApp */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                    <History className="w-4 h-4 text-[#5243C2]" />
+                    <span>Past Payment History</span>
+                  </h4>
+                  <div className="flex items-center gap-2">
+                    {waPhone && (
+                      <a
+                        href={`https://wa.me/${waPhone}?text=${waText}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Remind on WhatsApp</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsRecordPayOpen((v) => !v)}
+                      className="px-3 py-1.5 rounded-xl bg-[#5243C2] hover:bg-[#4335A7] text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{isRecordPayOpen ? 'Close Form' : 'Record Payment'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Record Payment Form */}
+                {isRecordPayOpen && (
+                  <form
+                    onSubmit={handleRecordMemberPayment}
+                    className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-3"
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          Amount (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          required
+                          value={recordPayForm.amount}
+                          onChange={(e) => setRecordPayForm({ ...recordPayForm, amount: e.target.value })}
+                          className="w-full px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={recordPayForm.date}
+                          onChange={(e) => setRecordPayForm({ ...recordPayForm, date: e.target.value })}
+                          className="w-full px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          Method
+                        </label>
+                        <select
+                          value={recordPayForm.method}
+                          onChange={(e) => setRecordPayForm({ ...recordPayForm, method: e.target.value })}
+                          className="w-full px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                        >
+                          <option value="UPI">UPI</option>
+                          <option value="Cash">Cash</option>
+                          <option value="Bank Transfer">Bank Transfer</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                          Period
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Jan 2027"
+                          value={recordPayForm.period}
+                          onChange={(e) => setRecordPayForm({ ...recordPayForm, period: e.target.value })}
+                          className="w-full px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Optional reference / note..."
+                        value={recordPayForm.notes}
+                        onChange={(e) => setRecordPayForm({ ...recordPayForm, notes: e.target.value })}
+                        className="flex-1 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 focus:outline-none focus:border-[#5243C2]"
+                      />
+                      <button
+                        type="submit"
+                        className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Save Payment
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Past Payments List */}
+                {history.length > 0 ? (
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase">
+                        <tr>
+                          <th className="py-2.5 px-3">Date</th>
+                          <th className="py-2.5 px-3">Period / Meal</th>
+                          <th className="py-2.5 px-3">Method</th>
+                          <th className="py-2.5 px-3">Notes</th>
+                          <th className="py-2.5 px-3 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {history.map((pay) => (
+                          <tr key={pay.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
+                              {pay.date}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600">{pay.period || '-'}</td>
+                            <td className="py-2.5 px-3">
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                                {pay.method || 'UPI'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-400">{pay.notes || '-'}</td>
+                            <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700 whitespace-nowrap">
+                              +₹{Number(pay.amount || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-6 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-slate-400">
+                    No past payments recorded for this member yet.
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between shrink-0">
+                <span className="text-[11px] text-slate-500">
+                  {selectedDiner.planType} Plan · ₹{Number(selectedDiner.rate).toLocaleString('en-IN')}{' '}
+                  {selectedDiner.planType === 'Monthly' ? '/ month' : '/ meal'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDinerId(null)}
+                  className="px-4 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ========================================================= */}
       {/* Add New Diner / Subscriber Modal */}
